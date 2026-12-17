@@ -352,7 +352,10 @@ async function readNotified(ctx: SourceContext, round: Round, number: number, it
       // An Issue opened by someone other than the agent since the cursor brings its body so a mention in it reaches the gate.
       // A mention added by a later edit to the body is not read: only the author can be the actor of the body.
       const { login } = ctx.deployment.github
-      const opened = Date.parse(issue.created_at) >= Date.parse(since) && !sameName(issue.user.login, login)
+      // A body is new to us on the first observation of its Thread, whatever the cursor's round-trip
+      // timing; later polls stay cut off by `since` so an edit that rewrites the body is not re-read.
+      const first = ctx.state.get(KV.github.cursor(number)) === undefined
+      const opened = (first || Date.parse(issue.created_at) >= Date.parse(since)) && !sameName(issue.user.login, login)
       if (opened) await ctx.receive(issueTrigger(issue, login))
       await intakeComments(ctx, { number, isPr: false, url: issue.html_url }, since, round)
       nameThread(ctx, number, issue.title)

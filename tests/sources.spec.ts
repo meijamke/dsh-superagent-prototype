@@ -575,6 +575,8 @@ describe('github source', () => {
   it('reads each notified Issue alone and reads a failed one again next round, from where it was', async () => {
     const h = host()
     h.store.set('github-since', '2026-09-08T00:00:00.000Z')
+    // The Source has already observed Issue #13, so its body was consumed when it opened.
+    h.store.set('github-cursor:13', '2026-08-01T00:00:00Z')
     h.store.threads.save({ key: 'github:12', ref: { source: 'github', id: '12' }, createdAt: '', subscriptions: [], correlated: [],
       pending: [], meta: {} })
     const mention = (id: number, number: number, at: string): GithubComment => ({ id, body: '@agent-bot take this',
@@ -594,7 +596,7 @@ describe('github source', () => {
     Object.assign(routes, { notifications: [], 'issues/12': issue(12, { created_at: '2026-08-01T00:00:00Z' }),
       'issues/12/comments': [mention(2, 12, '2026-09-08T02:00:00Z')] })
     await pollRound(h)
-    expect(h.receive.mock.calls.map(([trigger]) => trigger.meta.number)).toEqual([13, 12])
+    expect(h.receive.mock.calls.map(([trigger]) => trigger.meta.number)).toEqual([13, 12, 12])
     expect(h.store.get('github-retry')).toEqual({})
     expect(h.store.threads.get('github:12')!.meta).not.toHaveProperty('pollError')
     h.store.close()
@@ -623,6 +625,8 @@ describe('github source', () => {
   it('skips and counts a notification or comment it cannot read, and names the count in the health', async () => {
     const h = host()
     h.store.set('github-since', '2026-09-08T00:00:00.000Z')
+    // The Source has already observed this Issue, so its body was consumed when it opened.
+    h.store.set('github-cursor:12', '2026-08-01T00:00:00Z')
     const comment = { id: 3, body: '@agent-bot please fix', user: { login: 'alice', type: 'User' },
       html_url: 'https://github.com/acme/widgets/issues/12#issuecomment-3', created_at: '2026-09-09T00:00:00Z', updated_at: '2026-09-09T00:00:00Z' }
     github(h, { notifications: [notification(12), { id: 'n-odd', subject: {} }], 'issues/12': issue(12,
@@ -851,6 +855,8 @@ describe('github source', () => {
   })
   it('takes in a comment on an earlier Issue from its notification, without the Issue body', async () => {
     const h = host()
+    // The Source has already observed this Issue, so its body was consumed when it opened.
+    h.store.set('github-cursor:12', '2026-08-01T00:00:00Z')
     const url = 'https://github.com/acme/widgets/issues/12'
     const comment: GithubComment = { id: 5, body: '@agent-bot can you take this?', user: { login: 'alice', type: 'User' },
       html_url: `${url}#issuecomment-5`, created_at: '2026-09-09T00:00:00Z', updated_at: '2026-09-09T00:00:00Z' }
@@ -902,12 +908,26 @@ describe('github source', () => {
   })
   it('takes in an Issue body only when the Issue was opened since the cursor, not when an edit or a comment changed it', async () => {
     const h = host()
+    // The Source has already observed this Issue; an edit that adds a mention is not re-read.
+    h.store.set('github-cursor:12', '2026-08-01T00:00:00Z')
     // Whoever edits the body, its author would be the actor, so a mention added by an edit is not read.
     const edited = issue(12, { created_at: '2026-08-01T00:00:00Z', updated_at: '2026-09-09T00:00:00Z',
       body: 'Login fails. @agent-bot can you look?' })
     notify(h, [edited])
     await pollRound(h)
     expect(h.receive).not.toHaveBeenCalled()
+    h.store.close()
+  })
+  it('takes in the body of a just-opened Issue its notification missed, the first time the Source observes the Thread', async () => {
+    const h = host()
+    // A delayed poll can move the cursor past a just-opened Issue; its body is still read once, because
+    // a first observation has never consumed the mention it holds.
+    const missed = issue(12, { created_at: '2026-08-01T00:00:00Z', updated_at: '2026-09-09T00:00:00Z',
+      body: 'Login fails. @agent-bot can you look?' })
+    notify(h, [missed])
+    await pollRound(h)
+    expect(h.receive).toHaveBeenCalledOnce()
+    expect(h.receive.mock.calls[0]![0]).toMatchObject({ id: key('github-issue', '12'), addressed: 'mention' })
     h.store.close()
   })
   it('reads a PR that a notification names by its Issue address as the PR', async () => {
@@ -935,7 +955,7 @@ describe('github source', () => {
       return [comment]
     }
     await pollRound(h)
-    expect(h.receive).not.toHaveBeenCalled()
+    expect(h.receive).toHaveBeenCalledOnce()
     expect(h.store.get('github-cursor:12')).toBeUndefined()
     expect(h.store.get('github-since')).toBe('2026-09-08T00:00:00.000Z')
     h.store.close()
