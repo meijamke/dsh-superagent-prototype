@@ -324,6 +324,10 @@ async function pollNotifications(ctx: SourceContext, round: Round): Promise<{ co
     const address = githubAddress(notification.subject.url ?? '', repository)
     if (!address || address.discussion || items.has(address.number)) continue
     const { number, pr } = address
+    // The cursor advances only to newest − 5s, so a notification can be listed again while it is still the newest.
+    // Its Thread cursor already covers what is there to read; do not read the Issue again (Trigger IDs would dedupe it anyway).
+    const read = state.get(KV.github.cursor(number))
+    if (read !== undefined && updated <= Date.parse(read)) continue
     items.set(number, { since: [state.get(KV.github.cursor(number)) ?? since, since].sort().at(-1)!, pr })
   }
   for (const [number, item] of items) {
@@ -343,7 +347,7 @@ async function pollNotifications(ctx: SourceContext, round: Round): Promise<{ co
     }
   }
   ctx.atomic(() => {
-    // Like readStream, advance the cursor from the newest notification this round actually read (minus the cursorAt overlap),
+    // Like readStream, advance the cursor from the newest notification of this repository this round (minus the cursorAt overlap),
     // not from round.started: a notification GitHub creates late keeps its Issue's old timestamp and could fall behind a wall-clock cursor.
     const moved = newest === undefined ? since : cursorAt(new Date(newest).toISOString())
     state.set(KV.github.since, Date.parse(moved) > Date.parse(since) ? moved : since)

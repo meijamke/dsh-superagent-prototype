@@ -948,6 +948,21 @@ describe('github source', () => {
     expect(h.store.get('github-since')).toBe('2026-09-08T00:00:00.000Z')
     h.store.close()
   })
+  it('does not read a notification again when its Thread cursor already covers it', async () => {
+    const h = host()
+    h.store.set('github-since', '2026-09-08T00:00:00.000Z')
+    const reads = github(h, { notifications: [notification(12)], 'issues/12': issue(12) })
+    await pollRound(h)
+    expect(h.store.get('github-since')).toBe('2026-09-08T23:59:55.000Z')
+    h.receive.mockClear()
+    const before = reads.length
+    await pollRound(h)
+    const second = reads.slice(before)
+    expect(second.some(path => path.startsWith('notifications'))).toBe(true)
+    expect(second.filter(path => path.startsWith('issues/12'))).toEqual([])
+    expect(h.receive).not.toHaveBeenCalled()
+    h.store.close()
+  })
   it('reads a PR that a notification names by its Issue address as the PR', async () => {
     const h = host()
     h.store.set('github-since', '2026-09-08T00:00:00.000Z')
