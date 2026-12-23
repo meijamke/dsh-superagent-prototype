@@ -930,6 +930,24 @@ describe('github source', () => {
     expect(h.receive.mock.calls[0]![0]).toMatchObject({ id: key('github-issue', '12'), addressed: 'mention' })
     h.store.close()
   })
+  it('steps the notification cursor to five seconds before the newest notification of this repository it read', async () => {
+    const h = host()
+    h.store.set('github-since', '2026-09-08T00:00:00.000Z')
+    github(h, { notifications: [notification(12), { ...notification(13), updated_at: '2026-09-09T01:00:00Z' },
+      { ...notification(14), repository: { full_name: 'other/repo' }, updated_at: '2026-09-10T00:00:00Z' }],
+      'issues/12': issue(12), 'issues/13': issue(13) })
+    await pollRound(h)
+    expect(h.store.get('github-since')).toBe('2026-09-09T00:59:55.000Z')
+    h.store.close()
+  })
+  it('leaves the notification cursor where it is when a poll returns no notification', async () => {
+    const h = host()
+    h.store.set('github-since', '2026-09-08T00:00:00.000Z')
+    github(h, { notifications: [] })
+    await pollRound(h)
+    expect(h.store.get('github-since')).toBe('2026-09-08T00:00:00.000Z')
+    h.store.close()
+  })
   it('reads a PR that a notification names by its Issue address as the PR', async () => {
     const h = host()
     h.store.set('github-since', '2026-09-08T00:00:00.000Z')

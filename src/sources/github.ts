@@ -20,6 +20,7 @@ export { commentTrigger, type GithubComment } from './github-trigger.ts'
 /** A notification of the agent account; `subject.url` is the API address of its Issue or PR. */
 const NotificationSchema = z.looseObject({
   repository: z.looseObject({ full_name: z.string() }), subject: z.looseObject({ url: z.string().nullish() }),
+  updated_at: z.string(),
 })
 
 const GithubConfigSchema = GithubAccountsSchema.extend({ pollSeconds: z.number().int().min(60).max(3600).default(60),
@@ -315,8 +316,11 @@ async function pollNotifications(ctx: SourceContext, round: Round): Promise<{ co
   const retries = { ...state.get(KV.github.retries) }
   // Failed items from the previous round run first, followed by newly notified items in chronological order; each is read once.
   const items = new Map(Object.entries(retries).map(([number, retry]) => [Number(number), retry]))
+  let newest: number | undefined
   for (const notification of notifications.reverse()) {
     if (!sameName(notification.repository.full_name, repository)) continue
+    const updated = Date.parse(notification.updated_at)
+    if (Number.isFinite(updated) && (newest === undefined || updated > newest)) newest = updated
     const address = githubAddress(notification.subject.url ?? '', repository)
     if (!address || address.discussion || items.has(address.number)) continue
     const { number, pr } = address
@@ -338,7 +342,13 @@ async function pollNotifications(ctx: SourceContext, round: Round): Promise<{ co
       delete retries[number]
     }
   }
-  ctx.atomic(() => { state.set(KV.github.since, cursorAt(round.started)); state.set(KV.github.retries, retries) })
+  ctx.atomic(() => {
+    // Like readStream, advance the cursor from the newest notification this round actually read (minus the cursorAt overlap),
+    // not from round.started: a notification GitHub creates late keeps its Issue's old timestamp and could fall behind a wall-clock cursor.
+    const moved = newest === undefined ? since : cursorAt(new Date(newest).toISOString())
+    state.set(KV.github.since, Date.parse(moved) > Date.parse(since) ? moved : since)
+    state.set(KV.github.retries, retries)
+  })
   return { count: notifications.length, interval }
 }
 async function readNotified(ctx: SourceContext, round: Round, number: number, item: Retry): Promise<void> {
